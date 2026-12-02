@@ -1,5 +1,13 @@
 # @flyva/nuxt
 
+## 0.9.1
+
+### Patch Changes
+
+- d9fef73: Keep concurrent transitions from finishing enter/cleanup while leave is still running, so overlapping leave hooks are not torn down early.
+- Updated dependencies [d9fef73]
+  - @flyva/shared@0.9.1
+
 ## 0.9.0
 
 ### Minor Changes

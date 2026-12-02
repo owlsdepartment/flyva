@@ -92,6 +92,9 @@ export class PageTransitionManager<
 	protected _outgoingHooks = new Set<OutgoingHook>();
 	protected _stageListeners = new Set<StageListener>();
 	protected _contextExtensions: Record<string, unknown> = {};
+	protected _runId = 0;
+	protected _leaveSettled?: Promise<void>;
+	protected _settleLeave?: () => void;
 
 	constructor(
 		protected transitions: T,
@@ -218,6 +221,9 @@ export class PageTransitionManager<
 			const prev = this.runningInstance;
 			prev.cleanup?.call(prev, this.makeContext(undefined));
 		}
+
+		this._runId += 1;
+		this._endLeavePhase();
 
 		const current = this.transitions[name];
 		this._runningInstance.value = current;
@@ -360,6 +366,7 @@ export class PageTransitionManager<
 	}
 
 	async leave(el?: Element) {
+		this._beginLeavePhase();
 		this._stage.value = 'leave';
 		applyLifecycleClasses('leave', this.lifecycleClassPrefix, this._lifecycleTransitionKey());
 		this._emitStage('leave');
@@ -370,7 +377,30 @@ export class PageTransitionManager<
 		for (const hook of this._activeHooks) {
 			if (hook.leave) promises.push(Promise.resolve(hook.leave(ctx)));
 		}
-		await Promise.all(promises);
+		try {
+			await Promise.all(promises);
+		} catch (error) {
+			this._endLeavePhase();
+			throw error;
+		}
+	}
+
+	/**
+	 * Marks the leave phase as in flight until `afterLeave` settles, so a concurrent enter cannot
+	 * finish (and clean up) the transition while leave hooks are still running.
+	 */
+	protected _beginLeavePhase() {
+		if (this._settleLeave) return;
+		this._leaveSettled = new Promise<void>(resolve => {
+			this._settleLeave = resolve;
+		});
+	}
+
+	protected _endLeavePhase() {
+		const settle = this._settleLeave;
+		this._settleLeave = undefined;
+		this._leaveSettled = undefined;
+		settle?.();
 	}
 
 	protected flushPendingActiveHookGc(): void {
@@ -395,7 +425,11 @@ export class PageTransitionManager<
 		for (const hook of this._activeHooks) {
 			if (hook.afterLeave) promises.push(Promise.resolve(hook.afterLeave(ctx)));
 		}
-		await Promise.all(promises);
+		try {
+			await Promise.all(promises);
+		} finally {
+			this._endLeavePhase();
+		}
 	}
 
 	async beforeEnter(el?: Element) {
@@ -429,6 +463,7 @@ export class PageTransitionManager<
 	}
 
 	async afterEnter(el?: Element) {
+		const runId = this._runId;
 		this._stage.value = 'afterEnter';
 		applyLifecycleClasses('afterEnter', this.lifecycleClassPrefix, this._lifecycleTransitionKey());
 		this._emitStage('afterEnter');
@@ -442,6 +477,8 @@ export class PageTransitionManager<
 			if (hook.afterEnter) promises.push(Promise.resolve(hook.afterEnter(ctx)));
 		}
 		await Promise.all(promises);
+		if (this._leaveSettled) await this._leaveSettled;
+		if (runId !== this._runId) return;
 		this.finishTransition();
 	}
 
@@ -454,6 +491,7 @@ export class PageTransitionManager<
 		const inst = this.runningInstance;
 		const key = this._lifecycleTransitionKey();
 
+		this._endLeavePhase();
 		this._stage.value = 'cleanup';
 		applyLifecycleClasses('cleanup', this.lifecycleClassPrefix, key);
 		this._emitStage('cleanup');

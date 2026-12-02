@@ -240,6 +240,69 @@ describe('PageTransitionManager', () => {
 		expect(order).toEqual(['hook-cleanup', 'transition-cleanup']);
 	});
 
+	it('afterEnter waits for an overlapping leave phase before cleanup', async () => {
+		let finishLeave!: () => void;
+		const cleanup = vi.fn();
+		const transition: PageTransition = {
+			concurrent: true,
+			leave: () =>
+				new Promise<void>(resolve => {
+					finishLeave = resolve;
+				}),
+			cleanup,
+		};
+		const manager = new PageTransitionManager({ t: transition }, factory);
+		await manager.run('t', {});
+
+		const leaving = manager.leave().then(() => manager.afterLeave());
+		await manager.enter();
+		const entering = manager.afterEnter();
+
+		await Promise.resolve();
+		expect(cleanup).not.toHaveBeenCalled();
+		expect(manager.isRunning).toBe(true);
+
+		finishLeave();
+		await Promise.all([leaving, entering]);
+		expect(cleanup).toHaveBeenCalledTimes(1);
+		expect(manager.isRunning).toBe(false);
+	});
+
+	it('afterEnter of a superseded run does not finish the next transition', async () => {
+		let finishLeave!: () => void;
+		const a: PageTransition = {
+			leave: () =>
+				new Promise<void>(resolve => {
+					finishLeave = resolve;
+				}),
+		};
+		const b = {} as PageTransition;
+		const manager = new PageTransitionManager({ a, b }, factory);
+		await manager.run('a', {});
+
+		void manager.leave();
+		const entering = manager.afterEnter();
+		await manager.run('b', {});
+		await entering;
+
+		expect(manager.runningName).toBe('b');
+		expect(manager.isRunning).toBe(true);
+		finishLeave();
+	});
+
+	it('a rejected leave does not block afterEnter', async () => {
+		const cleanup = vi.fn();
+		const manager = new PageTransitionManager(
+			{ t: { leave: () => Promise.reject(new Error('boom')), cleanup } as PageTransition },
+			factory,
+		);
+		await manager.run('t', {});
+
+		await expect(manager.leave()).rejects.toThrow('boom');
+		await manager.afterEnter();
+		expect(cleanup).toHaveBeenCalledTimes(1);
+	});
+
 	it('registerActiveHook leave runs in parallel with transition leave; unregister stops future calls', async () => {
 		const transitionLeave = vi.fn().mockResolvedValue(undefined);
 		const hookLeave = vi.fn().mockResolvedValue(undefined);
